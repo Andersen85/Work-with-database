@@ -1,0 +1,80 @@
+stages:
+  - test
+  - docker_build
+  - deploy
+
+test:
+  stage: test
+  image:
+  script:
+    - mvn clean install
+  only:
+    - merge_request
+  tags:
+    - jt
+
+docker_build:
+  stage: docker_build
+  image:
+  variables:
+    DOCKER_TLS_CERTDIR: ""
+    DOCKER_VER: "$CI_REGISTRY_IMAGE:${tag}-${CI_PIPELINE_ID}"
+  services:
+    - docker:dind
+  script:
+    - sed -i "s@<POSTGRES_HOST>@${POSTGRES_HOST}@g" src/main/resources/application-dev.yaml
+    - sed -i "s@<POSTGRES_DATABASE_NAME>@${POSTGRES_DATABASE_NAME}@g" src/main/resources/application-dev.yaml
+    - sed -i "s@<POSTGRES_USER>@${POSTGRES_USER}@g" src/main/resources/application-dev.yaml
+    - sed -i "s@<POSTGRES_PASSWORD>@${POSTGRES_PASSWORD}@g" src/main/resources/application-dev.yaml
+    - sed -i "s@<SERVICE_HOST>@${SERVICE_HOST}@g" src/main/resources/application-dev.yaml
+    - cat src/main/resources/application.yaml
+    - cat src/main/resources/application-dev.yaml
+    - mvn clean install
+    #- curl -fsSL https://get.docker.com -o get-docker.sh
+    #- sh ./get-docker.sh
+    - |
+      if [[ "$CI_COMMIT_BRANCH" == "$CI_DEFAULT_BRANCH" ]]; then
+        tag="main"
+        echo "Running on default branch '$CI_DEFAULT_BRANCH': tag = 'main'"
+      else
+        tag="$CI_COMMIT_REF_SLUG"
+        echo "Running on branch '$CI_COMMIT_BRANCH': tag = $tag"
+      fi
+    - echo "$CI_REGISTRY_IMAGE:${tag}"
+    - docker build -t "$CI_REGISTRY_IMAGE:v0.0.${CI_PIPELINE_ID}-${tag}" -f Dockerfile .
+    - docker push "$CI_REGISTRY_IMAGE:v0.0.${CI_PIPELINE_ID}-${tag}"
+  tags:
+    - jt
+  only:
+    - main
+    - develop
+
+
+deploy:
+  stage: deploy
+  image: bitnami/kubectl
+  script:
+    - |
+      if [[ "$CI_COMMIT_BRANCH" == "$CI_DEFAULT_BRANCH" ]]; then
+        tag="main"
+        echo "Running on default branch '$CI_DEFAULT_BRANCH': tag = 'main'"
+      else
+        tag="$CI_COMMIT_REF_SLUG"
+        echo "Running on branch '$CI_COMMIT_BRANCH': tag = $tag"
+      fi
+    - kubectl config use-context jt-10/k8s-connect:k8s-connect-jt-10
+    - sed -i "s@<REPO>@$CI_REGISTRY_IMAGE:v0.0.${CI_PIPELINE_ID}-${tag}@g" k8s/k8s.yaml
+    - sed -i "s@<ALIAS-K8S>@${CI_PROJECT_NAME}@g" k8s/k8s.yaml
+    - kubectl apply -f k8s/k8s.yaml -n jt-10
+    - kubectl get pods -n jt-10
+    - sleep 15
+    - kubectl get pods -n jt-10
+    - sleep 15
+    - kubectl logs deployment/"${CI_PROJECT_NAME}" -n jt-10
+  tags:
+    - rke2
+  when: manual
+  only:
+    - main
+    - develop
+
